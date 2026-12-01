@@ -1,0 +1,38 @@
+# Copy to migration.toml (or pass --config) and set at least `namespace`.
+
+# The namespace the PVCs live in, the same on both clusters.
+namespace = "my-namespace"
+
+# kubectl contexts for the two clusters.
+source_context = "geddes"
+target_context = "geddes2"
+
+# Pod placement for every pod a run creates, on both clusters.
+# node_selector = { "my-label" = "true" }
+# tolerations = [
+#   { key = "dedicated", operator = "Equal", value = "my-group", effect = "NoSchedule" },
+# ]
+# Nodes to keep pods off, such as one that cannot pull the image.
+# exclude_nodes = ["node-name"]
+
+# Images. Both pull through Geddes2's registry proxy, which both clusters reach.
+# image = "geddes2-registry.rcac.purdue.edu/dockerhub-proxy-cache/library/alpine:3.24"
+# scan_image = "geddes2-registry.rcac.purdue.edu/dockerhub-proxy-cache/library/python:3.12.16-slim"
+
+# The MetalLB pool of the source's rsync LoadBalancer.
+# load_balancer_pool = "geddes-private-pool"
+
+# PVCs compare.py never lists (shell-style patterns).
+# skip = ["prometheus-*", "scratch"]
+
+# --create-target: a source storage class to use another on Geddes2.
+# [storage_classes]
+# "old-class" = "geddes-standard-multinode"
+
+# --create-target: the first rule whose `match` names the PVC may set its
+# size, storage class and access modes (JupyterHub user homes, for example).
+# [[targets]]
+# match = "claim-*"
+# size = "25Gi"
+# storage_class = "geddes-standard-multinode"
+# access_modes = ["ReadWriteMany"]
