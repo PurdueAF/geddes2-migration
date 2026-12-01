@@ -384,3 +384,16 @@ def test_staging_is_not_part_of_the_scanned_volume(scan, tree):
     (tree / ".pvc-migrate" / "staging").mkdir(parents=True)
     (tree / ".pvc-migrate" / "staging" / "f").write_text("x")
     assert scan_hash(scan, tree) == before
+
+
+@pytest.mark.parametrize(("code", "ok"), [(0, True), (24, True), (23, False)])
+def test_rsync_accepts_files_that_vanished_mid_copy(agent, monkeypatch, code, ok):
+    done = agent.subprocess.CompletedProcess(
+        [], code, "Total transferred file size: 5 bytes\n", ""
+    )
+    monkeypatch.setattr(agent.subprocess, "run", lambda *a, **k: done)
+    if ok:
+        assert agent.rsync([]) == 5
+    else:
+        with pytest.raises(RuntimeError):
+            agent.rsync([])

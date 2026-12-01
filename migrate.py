@@ -68,7 +68,8 @@ def get_json(ctx: str, *args: str) -> Any:
 
 
 def apply(ctx: str, obj: dict[str, Any]) -> None:
-    kubectl(ctx, "apply", "-f", "-", input_=json.dumps(obj))
+    # Server-side: a client-side apply copies the object into an annotation capped at 256 KiB.
+    kubectl(ctx, "apply", "--server-side", "-f", "-", input_=json.dumps(obj))
 
 
 # ------------------------------------------------------------------ preflight

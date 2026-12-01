@@ -232,7 +232,8 @@ def rsync(args: list[str]) -> int:
         *args,
     ]
     p = subprocess.run(cmd, capture_output=True, text=True)
-    if p.returncode not in (0,):
+    # 24: source files vanished mid-copy, as on a volume in use; verify still compares both sides.
+    if p.returncode not in (0, 24):
         raise RuntimeError(f"rsync exit {p.returncode}: {p.stderr.strip()[-800:]}")
     sent = 0
     for line in p.stdout.splitlines():
