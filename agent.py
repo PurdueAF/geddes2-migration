@@ -227,6 +227,8 @@ def rsync(args: list[str]) -> int:
         "--no-specials",
         "--no-devices",
         "-W",
+        # Writes each file under its own name: a temp file and a rename cost two metadata round trips on CephFS.
+        "--inplace",
         "--delete",
         "--stats",
         *args,

@@ -64,6 +64,9 @@ check skeleton "$("${dest[@]}" pvcmig-test python3 /agent.py skeleton | result)"
 for i in 0 1; do check "copy $i" "$("${dest[@]}" -e JOB_COMPLETION_INDEX=$i pvcmig-test python3 /agent.py copy | result)"; done
 rerun=$("${dest[@]}" -e JOB_COMPLETION_INDEX=0 pvcmig-test python3 /agent.py copy | result)
 python3 -c 'import json,sys; b=json.loads(sys.argv[1])["bytes"]; sys.exit(f"rerun copied {b} bytes" if b else 0)' "$rerun"
+# A file that changes between passes is rewritten in place, its hard link included.
+docker run --rm -v "$net-src:/src" pvcmig-test sh -c 'echo more >>/src/users/bob/sub/data; touch -d "2020-01-01" /src/users/bob/sub/data'
+for i in 0 1; do check "recopy $i" "$("${dest[@]}" -e JOB_COMPLETION_INDEX=$i pvcmig-test python3 /agent.py copy | result)"; done
 check link "$("${dest[@]}" pvcmig-test python3 /agent.py link | result)"
 for i in 0 1; do
 	src=$(docker exec -e SHARD_DEPTH=2 -e WORKERS=2 -e JOB_COMPLETION_INDEX=$i "$srv" python3 /agent.py hash-src | result)
