@@ -49,7 +49,7 @@ def test_the_first_matching_rule_wins():
 
 def test_batch_lines_name_a_volume_and_maybe_a_directory(migrate, tmp_path):
     f = tmp_path / "list"
-    f.write_text("# volumes\nv1\n\nv2 users/a  # one directory\n")
+    f.write_text("# volumes\nv1\n\nv2 users/a  # one directory\nv1\nv2 users/a/\n")
     assert migrate.batch_lines(str(f)) == [("v1", ""), ("v2", "users/a")]
 
 

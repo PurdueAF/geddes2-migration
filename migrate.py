@@ -409,14 +409,16 @@ def without(argv: list[str], flags: set[str]) -> list[str]:
 
 
 def batch_lines(path: str) -> list[tuple[str, str]]:
-    """(pvc, subpath) per non-blank, non-comment line."""
-    out = []
+    """(pvc, subpath) per non-blank, non-comment line, each once: two runs on one target race."""
+    out: list[tuple[str, str]] = []
     for line in pathlib.Path(path).read_text().splitlines():
         parts = line.split("#", 1)[0].split()
         if parts:
             if len(parts) > 2:
                 sys.exit(f"{path}: expected NAME or NAME DIR, got: {line}")
-            out.append((parts[0], parts[1] if len(parts) == 2 else ""))
+            item = (parts[0], check_subpath(parts[1]) if len(parts) == 2 else "")
+            if item not in out:
+                out.append(item)
     return out
 
 
