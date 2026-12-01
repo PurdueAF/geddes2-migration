@@ -41,10 +41,10 @@ docker run --rm -v "$net-dst:/dst" pvcmig-test sh -ec '
 mkdir -p /dst/old/deep; echo x >/dst/old/deep/f; chown -R 1005 /dst/old; chmod 700 /dst/old /dst/old/deep
 chown 1005 /dst; chmod 750 /dst'
 
-printf 'migrate:testpw\n' >"$tmp/rsyncd.secrets"
-chmod 600 "$tmp/rsyncd.secrets"
+# rsync refuses a secrets file root does not own, as a bind mount from the host is on Linux.
 docker run -d --name "$srv" --network "$net" -v "$net-src:/src:ro" -v "$here/agent.py:/agent.py:ro" \
-	-v "$tmp/rsyncd.secrets:/secret/rsyncd.secrets:ro" pvcmig-test python3 /agent.py serve >/dev/null
+	pvcmig-test sh -c 'mkdir -p /secret && printf "migrate:testpw\n" >/secret/rsyncd.secrets &&
+	chmod 600 /secret/rsyncd.secrets && exec python3 /agent.py serve' >/dev/null
 sleep 2
 
 result() { sed -n '/BEGIN-RESULT/{n;p;}'; }
