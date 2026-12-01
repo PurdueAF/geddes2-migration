@@ -58,8 +58,11 @@ whole tree joins hard links that span shards. Sockets, FIFOs and device files
 belong to running processes and are neither copied nor fingerprinted.
 
 Verify computes a fingerprint of every shard on both clusters, from contents,
-owners, modes and the link count of every hard-linked file. A run that finds a differing shard stops before commit; the
-next `--execute` recopies it.
+owners, modes and the link count of every hard-linked file. With `--commit`, a
+run that finds a differing shard stops before committing, and the next run
+recopies it. Without `--commit`, a shard that changed during the copy is
+reported and the run still succeeds: staging is a head start, and a later run
+sends only what changed since.
 
 `--commit` needs the volume's writers stopped on both clusters, or
 `--allow-writers`. It then applies the real owners and modes, deepest entries
@@ -93,6 +96,19 @@ PVC KubeSpawner would create already exists, it uses that one as it is.
 python3 migrate.py claim-NAME --execute --create-target   # create, copy, verify
 python3 migrate.py claim-NAME --execute --commit          # with no session on either cluster
 ```
+
+## Copying ahead of a cutover
+
+A volume still in use can be staged now and committed later:
+
+```bash
+python3 migrate.py NAME --execute            # now, while it is in use: copy into staging
+python3 migrate.py NAME --execute --commit   # at cutover, writers stopped: send what changed, commit
+```
+
+`compare.py` shows such a volume as staged until a commit puts it in place.
+A committed volume that changed on Geddes since takes a full copy again, so
+commit early only what nobody is still writing to.
 
 ## Moving one directory of a shared volume
 
@@ -168,7 +184,8 @@ Files above that depth are totalled per parent, and the
 output says how many bytes no listed entry holds, so a migration plan built
 from it misses nothing. A directory shows as in sync once a committed
 `migrate.py --subpath` run verified it and its totals, owner and mode still
-agree. Results go to `out/directories-NAME.json` and `.csv`.
+agree. A directory whose latest run copied without committing shows as staged.
+Results go to `out/directories-NAME.json` and `.csv`.
 
 ## Testing
 

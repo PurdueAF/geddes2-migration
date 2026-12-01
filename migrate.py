@@ -657,6 +657,7 @@ def main() -> None:
         "verify": a.verify,
         "commit": a.commit,
         "reset": a.reset,
+        "abort": a.abort,
     }
     agent = (HERE / "agent.py").read_text()
     common_env = [
@@ -953,10 +954,18 @@ def main() -> None:
             verify_seconds=round(time.time() - t, 1),
             mismatched_shards=len(bad),
         )
-        if bad:
+        if bad and a.commit:
             raise RuntimeError(
                 f"verify: {len(bad)} of {len(merged['hash-src'])} shard(s) differ; rerun --execute to recopy"
             )
+        if bad:
+            # Without --commit the copy is a head start: a later run sends only what changed.
+            log(
+                f"verify: {len(bad)} of {len(merged['hash-src'])} shard(s) changed during the copy; "
+                "staged anyway, a later run catches up"
+            )
+            ledger["result"] = "staged"
+            return
         log(
             f"verify: all {len(merged['hash-src'])} shard fingerprint(s) match ({entries} entries)"
         )

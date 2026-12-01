@@ -71,6 +71,8 @@ def walk() -> Iterator[tuple[str, os.stat_result | None, str | None]]:
                 or e.is_symlink()
             ):
                 continue  # sockets, FIFOs and devices are not migrated
+            if not rel and e.name == ".pvc-migrate":
+                continue  # migrate.py's staging, not the volume's data
             relp = f"{rel}/{e.name}" if rel else e.name
             try:
                 st = e.stat(follow_symlinks=False)

@@ -1,5 +1,7 @@
 """Config parsing, batch files, and the per-directory comparison."""
 
+import json
+
 import pytest
 from conftest import REPO, load_script
 
@@ -79,7 +81,7 @@ def test_directory_statuses(compare):
         "source": {"dirs": [d("u/a", 10), d("u/b", 10), d("u/c", 10), d("u/d", 10)]},
         "target": {"dirs": [d("u/a", 10), d("u/b", 10), d("u/c", 9), d("u/e", 1)]},
     }
-    rows = compare.dir_rows(listings, {"u/a": "t"}, 86400.0 * 10)
+    rows = compare.dir_rows(listings, {"u/a": "committed"}, 86400.0 * 10)
     assert {r["path"]: r["status"] for r in rows} == {
         "u/a": "synced",
         "u/b": "unverified",
@@ -95,7 +97,9 @@ def test_a_verified_directory_whose_owner_changed_differs(compare):
         "source": {"dirs": [d("u/a", 10)]},
         "target": {"dirs": [d("u/a", 10, uid=2)]},
     }
-    assert compare.dir_rows(listings, {"u/a": "t"}, 0.0)[0]["status"] == "differs"
+    assert (
+        compare.dir_rows(listings, {"u/a": "committed"}, 0.0)[0]["status"] == "differs"
+    )
 
 
 def test_every_byte_is_in_a_listed_directory_or_a_loose_entry(compare):
@@ -117,3 +121,27 @@ def test_the_directory_lister_reaches_its_depth(tmp_path):
     out = dirs.listing(str(tmp_path), 2)
     assert [r["path"] for r in out["dirs"]] == ["users/a", "users/b"]
     assert out["loose"] == [{"path": "users", "entries": 1, "bytes": 5}]
+
+
+def test_a_staged_directory_shows_as_staged_whatever_its_totals(compare):
+    listings = {
+        "source": {"dirs": [d("u/a", 10)]},
+        "target": {"dirs": [d("u/a", 3, uid=0)]},
+    }
+    assert compare.dir_rows(listings, {"u/a": "staged"}, 0.0)[0]["status"] == "staged"
+
+
+def test_the_latest_run_of_a_target_sets_its_state(compare):
+    def run(**kw):
+        return json.dumps({"pvc": "v", "subpath": "", **kw})
+
+    lines = [
+        run(commit=True, result="ok"),
+        run(commit=False, result="staged"),
+        run(commit=True, result="failed: x"),
+    ]
+    assert compare.ledger_states(lines) == {("v", ""): "staged"}
+    aborted = lines + [run(abort=True, result={"aborted": True})]
+    assert compare.ledger_states(aborted) == {}
+    recommitted = lines + [run(commit=True, result="ok")]
+    assert compare.ledger_states(recommitted) == {("v", ""): "committed"}

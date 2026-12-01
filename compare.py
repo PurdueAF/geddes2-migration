@@ -377,6 +377,7 @@ def compare_volumes(args: argparse.Namespace) -> None:
     if args.merge and out_path.exists():
         rows = {r["pvc"]: r for r in json.loads(out_path.read_text())["rows"]}
     now = dt.datetime.now(dt.UTC).isoformat(timespec="seconds")
+    states = read_ledger()
     for n in names:
         row = {
             "pvc": n,
@@ -385,6 +386,11 @@ def compare_volumes(args: argparse.Namespace) -> None:
             "scannedAt": now,
         }
         row["status"], row["statusText"] = status(row)
+        if states.get((n, "")) == "staged" and row["status"] != "synced":
+            row["status"], row["statusText"] = (
+                "staged",
+                "Staged; a commit puts it in place",
+            )
         rows[n] = row
     doc: dict[str, Any] = {
         "generatedAt": now,
@@ -395,21 +401,30 @@ def compare_volumes(args: argparse.Namespace) -> None:
     summarize(r["status"] for r in doc["rows"])
 
 
-def verified_subpaths(pvc: str) -> dict[str, str]:
-    """{subpath: finished} for each committed migrate.py --subpath run of `pvc` in the ledger."""
-    out: dict[str, str] = {}
-    ledger = OUT / "migrations.jsonl"
-    if ledger.exists():
-        for line in ledger.read_text().splitlines():
-            r = json.loads(line)
-            if (
-                r.get("pvc") == pvc
-                and r.get("subpath")
-                and r.get("result") == "ok"
-                and r.get("commit")
-            ):
-                out[r["subpath"]] = r.get("finished", "")
+def ledger_states(lines: list[str]) -> dict[tuple[str, str], str]:
+    """{(pvc, subpath): "committed" | "staged"} from the ledger's latest run of each target.
+
+    A committed run that verified is "committed"; a run without --commit that
+    finished copying is "staged" until a commit, an abort or a reset follows."""
+    out: dict[tuple[str, str], str] = {}
+    for line in lines:
+        r = json.loads(line)
+        target = (r.get("pvc", ""), r.get("subpath", ""))
+        res = r.get("result")
+        if isinstance(res, str) and res.startswith("failed"):
+            continue
+        if r.get("abort"):
+            out.pop(target, None)
+        elif r.get("commit") and res == "ok":
+            out[target] = "committed"
+        elif not r.get("commit") and res in ("ok", "staged"):
+            out[target] = "staged"
     return out
+
+
+def read_ledger() -> dict[tuple[str, str], str]:
+    ledger = OUT / "migrations.jsonl"
+    return ledger_states(ledger.read_text().splitlines()) if ledger.exists() else {}
 
 
 DIR_COLUMNS = ["path", "status", "status_text", "idle_days"] + [
@@ -418,12 +433,13 @@ DIR_COLUMNS = ["path", "status", "status_text", "idle_days"] + [
 
 
 def dir_rows(
-    listings: dict[str, dict[str, Any]], verified: dict[str, str], now: float
+    listings: dict[str, dict[str, Any]], states: dict[str, str], now: float
 ) -> list[dict[str, Any]]:
     """One row per directory at the listing depth, on either cluster.
 
     A directory is in sync when a committed migrate.py --subpath run verified
-    it and its totals, owner and mode still agree on both clusters."""
+    it and its totals, owner and mode still agree on both clusters. One whose
+    latest run copied without committing is staged."""
     by = {side: {d["path"]: d for d in listings[side]["dirs"]} for side in SIDES}
     rows = []
     for path in sorted(set(by["source"]) | set(by["target"])):
@@ -436,11 +452,13 @@ def dir_rows(
             st, text = "target-only", "Only on Geddes2"
         elif not b:
             st, text = "missing", "Missing on Geddes2"
+        elif states.get(path) == "staged":
+            st, text = "staged", "Staged; a commit puts it in place"
         elif "error" in a or "error" in b:
             st, text = "error", (a.get("error") or b.get("error"))
         elif key(a) != key(b):
             st, text = "differs", "Differs"
-        elif path in verified:
+        elif states.get(path) == "committed":
             st, text = "synced", "In sync"
         else:
             st, text = "unverified", "Same totals, not verified by a migration"
@@ -483,7 +501,8 @@ def compare_directories(args: argparse.Namespace) -> None:
         if "error" in r:
             sys.exit(f"{contexts()[side]}: {r['error']}")
         listings[side] = r
-    rows = dir_rows(listings, verified_subpaths(pvc), time.time())
+    states = {sub: s for (p, sub), s in read_ledger().items() if p == pvc and sub}
+    rows = dir_rows(listings, states, time.time())
     now = dt.datetime.now(dt.UTC).isoformat(timespec="seconds")
     doc = {
         "generatedAt": now,

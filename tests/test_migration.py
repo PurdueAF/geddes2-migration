@@ -377,3 +377,10 @@ def test_a_split_hard_link_changes_both_fingerprints(agent, scan, tree):
     (tree / "README-link").write_text("n")
     split = agent.digest(agent.walk(str(tree), "", set(), False)[0])
     assert split != linked and split == scan_hash(scan, tree)
+
+
+def test_staging_is_not_part_of_the_scanned_volume(scan, tree):
+    before = scan_hash(scan, tree)
+    (tree / ".pvc-migrate" / "staging").mkdir(parents=True)
+    (tree / ".pvc-migrate" / "staging" / "f").write_text("x")
+    assert scan_hash(scan, tree) == before
