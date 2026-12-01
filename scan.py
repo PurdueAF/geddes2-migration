@@ -100,6 +100,8 @@ def record(
         kind, key, bad = "l", os.readlink(os.path.join(ROOT, relp)), 0
     else:
         kind, key, bad = "d", "", 0
+    if kind == "f" and st.st_nlink > 1:  # a hard link split by a copy changes this
+        key += f"\0{st.st_nlink}"
     rec = (
         f"{relp}\0{kind}\0{st.st_uid}\0{st.st_gid}\0{stat.S_IMODE(st.st_mode):o}\0{key}"
     )

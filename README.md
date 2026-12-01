@@ -53,11 +53,12 @@ Geddes2, worker pods pull it into `.pvc-migrate/staging` on the target volume
 with `rsync --fake-super`. Every staged entry stays owned by root, and its real
 owner, group and mode are kept in the `user.rsync.%stat` extended attribute. A
 staging pass can rerun any number of times, while the volume is in use, and
-copies only what changed. Sockets, FIFOs and device files belong to running
-processes and are neither copied nor fingerprinted.
+copies only what changed. The shards copy in parallel, and one last pass over the
+whole tree joins hard links that span shards. Sockets, FIFOs and device files
+belong to running processes and are neither copied nor fingerprinted.
 
 Verify computes a fingerprint of every shard on both clusters, from contents,
-owners and modes. A run that finds a differing shard stops before commit; the
+owners, modes and the link count of every hard-linked file. A run that finds a differing shard stops before commit; the
 next `--execute` recopies it.
 
 `--commit` needs the volume's writers stopped on both clusters, or
@@ -66,7 +67,8 @@ first. Under a journal that rolls back on any error, it moves the target's
 existing top-level entries aside and the staged ones into place. Last, it
 deletes what it replaced and gives the volume root the source root's owner and
 mode. A commit that fails after it began applying owners and modes can be
-neither resumed nor aborted: empty the target volume and run again.
+neither resumed nor aborted: run again with `--reset`, which empties the target
+(or the `--subpath` directory) before copying.
 
 Geddes2 removes every capability from a container unless it asks for one, and
 refuses `DAC_OVERRIDE`, `DAC_READ_SEARCH` and `SYS_ADMIN`. The Geddes2 pods ask
@@ -105,7 +107,8 @@ python3 migrate.py shared-data --subpath users/NAME --execute --commit
 
 The volume's mounters say nothing about one directory, so `--subpath` does not
 check them: commit only a directory nobody is writing to. `compare.py
---directories` shows when each one last changed.
+--directories` shows when each one last changed. A file hard-linked from outside
+the directory keeps a link count the copy cannot match, so its verify fails.
 
 ## Many volumes at once
 
@@ -129,6 +132,7 @@ Each run's output goes to `out/batch-logs/`, and one line per run to
 | `--source-replicas N` | rsync daemon pods; a ReadWriteMany source only |
 | `--verify meta` | Fingerprint size and modification time, not contents; rsync checksums each file in transit |
 | `--exclude-node NODE` | Keeps the run's pods off a node, such as one that cannot pull the image |
+| `--reset` | With `--execute`: deletes everything on the target, or in `--subpath`, before copying |
 
 ## Checking which volumes match
 
@@ -140,7 +144,7 @@ python3 compare.py --only NAME ... --merge           # some PVCs, keeping the ot
 Each PVC that exists on both clusters gets one read-only pod per side, placed
 on the node of the pod already using it, so single-node volumes attach. A
 volume matches only if every path, type, owner, group, permission and content
-matches. Files up to 64 MiB are hashed whole; larger ones by their size,
+matches, hard-linked files included. Files up to 64 MiB are hashed whole; larger ones by their size,
 modification time, first MiB and last MiB. PVCs of 1 TiB or more are listed but
 not walked, and `skip` in the config leaves PVCs out.
 
@@ -158,7 +162,9 @@ python3 compare.py --directories NAME --depth 2
 
 lists every directory at that depth of a CephFS PVC on both clusters, with
 CephFS's own totals for each (bytes, entries, last change), in seconds and
-without walking them. Files above that depth are totalled per parent, and the
+without walking them. CephFS counts a hard-linked file once, where it was
+created, so a directory holding links shows fewer entries than it has paths.
+Files above that depth are totalled per parent, and the
 output says how many bytes no listed entry holds, so a migration plan built
 from it misses nothing. A directory shows as in sync once a committed
 `migrate.py --subpath` run verified it and its totals, owner and mode still

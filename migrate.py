@@ -5,6 +5,7 @@
     migrate.py NAME --execute          # copy into staging + verify (repeatable, online)
     migrate.py NAME --execute --commit # copy + verify + swap staging into place
     migrate.py NAME --abort            # drop staging, restore the target volume root
+    migrate.py NAME --reset --execute  # empty the target first, then copy + verify
     add --create-target to create a missing Geddes2 PVC as a copy of the source's
     add --subpath DIR to migrate one directory of the volume as if it were the volume
     migrate.py --batch FILE ...        # one run per line ("NAME" or "NAME DIR"), a few at a time
@@ -495,6 +496,11 @@ def main() -> None:
     )
     ap.add_argument("--abort", action="store_true")
     ap.add_argument(
+        "--reset",
+        action="store_true",
+        help="with --execute: delete everything on the target (or in --subpath) before copying",
+    )
+    ap.add_argument(
         "--workers",
         type=int,
         default=4,
@@ -615,6 +621,10 @@ def main() -> None:
         f"{a.source_replicas} source pod(s){' on ' + src_node if src_node else ''}, "
         f"{workers} worker(s){' on ' + dst_node if dst_node else ''}, shard depth {a.shard_depth}, verify {a.verify}"
     )
+    if a.reset:
+        print(
+            f"  reset deletes everything now in {SUBPATH or 'the volume'} on Geddes2 before copying"
+        )
     if a.commit:
         print(
             f"  commit replaces everything now in {SUBPATH or 'the volume'} on Geddes2 "
@@ -631,8 +641,10 @@ def main() -> None:
     if not (a.execute or a.abort):
         print("plan only; add --execute to run")
         return
-    if writers and a.commit and not a.allow_writers:
-        sys.exit("refusing to commit while read-write mounters are up")
+    if writers and (a.commit or a.reset) and not a.allow_writers:
+        sys.exit("refusing to commit or reset while read-write mounters are up")
+    if a.reset and a.abort:
+        sys.exit("--reset and --abort exclude each other")
 
     run = dt.datetime.now().strftime("%m%d%H%M") + "-" + secrets.token_hex(2)
     ledger = {
@@ -644,6 +656,7 @@ def main() -> None:
         "shard_depth": a.shard_depth,
         "verify": a.verify,
         "commit": a.commit,
+        "reset": a.reset,
     }
     agent = (HERE / "agent.py").read_text()
     common_env = [
@@ -679,6 +692,30 @@ def main() -> None:
             ledger["result"] = r["abort"][0]
             log("aborted: staging dropped, volume root restored")
             return
+
+        if a.reset:
+            log("reset: emptying the target")
+            run_jobs(
+                [
+                    (
+                        CFG.target_context,
+                        job(
+                            run,
+                            "reset",
+                            pod_spec(
+                                run,
+                                "reset",
+                                a.pvc,
+                                "/dst",
+                                False,
+                                dst_node,
+                                common_env,
+                                caps=DST_CAPS,
+                            ),
+                        ),
+                    )
+                ]
+            )
 
         password = secrets.token_urlsafe(24)
         for ctx, data in (
@@ -876,6 +913,8 @@ def main() -> None:
         log(f"copy: {len(shards)} shard(s) on {workers} worker(s)")
         r = run_jobs([dst_job("copy", workers)])
         copied = sum(x["bytes"] for x in r["copy"])
+        log("copy: one pass over the whole tree to join hard links across shards")
+        copied += run_jobs([dst_job("link")])["link"][0]["bytes"]
         ledger.update(copied_bytes=copied, copy_seconds=round(time.time() - t, 1))
         log(f"copy: {copied / 2**30:.2f} GiB transferred in {time.time() - t:.0f}s")
 

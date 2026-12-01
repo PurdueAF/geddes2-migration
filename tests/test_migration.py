@@ -367,3 +367,13 @@ def test_fifos_are_left_out_of_both_fingerprints(agent, scan, tree):
     os.mkfifo(tree / "users" / "a" / "fifo")
     records, _ = agent.walk(str(tree), "", set(), False)
     assert agent.digest(records) == before == scan_hash(scan, tree)
+
+
+def test_a_split_hard_link_changes_both_fingerprints(agent, scan, tree):
+    os.link(tree / "users" / "a" / "notes", tree / "README-link")
+    linked = agent.digest(agent.walk(str(tree), "", set(), False)[0])
+    assert linked == scan_hash(scan, tree)
+    (tree / "README-link").unlink()
+    (tree / "README-link").write_text("n")
+    split = agent.digest(agent.walk(str(tree), "", set(), False)[0])
+    assert split != linked and split == scan_hash(scan, tree)

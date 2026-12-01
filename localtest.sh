@@ -30,6 +30,7 @@ mkdir -p /src/users/alice/private /src/users/alice/kernel /src/users/bob/sub /sr
 echo a >/src/users/alice/notes; echo s >/src/users/alice/private/secret; echo b >/src/users/bob/sub/data
 ln -s ../../data/big /src/users/bob/link; ln /src/users/bob/sub/data /src/users/bob/hard
 dd if=/dev/urandom of=/src/data/big/blob bs=1M count=70 status=none; echo top >/src/README
+ln /src/data/big/blob /src/users/alice/blob
 echo r >/src/projects/ro/file; chmod 555 /src/projects/ro
 mkfifo /src/users/alice/fifo; python3 -c "import socket; socket.socket(socket.AF_UNIX).bind(\"/src/users/alice/sock\")"
 chown -R 1001:100 /src/users/alice; chown -R 1002:100 /src/users/bob; chown -h 1002:100 /src/users/bob/link
@@ -63,6 +64,7 @@ check skeleton "$("${dest[@]}" pvcmig-test python3 /agent.py skeleton | result)"
 for i in 0 1; do check "copy $i" "$("${dest[@]}" -e JOB_COMPLETION_INDEX=$i pvcmig-test python3 /agent.py copy | result)"; done
 rerun=$("${dest[@]}" -e JOB_COMPLETION_INDEX=0 pvcmig-test python3 /agent.py copy | result)
 python3 -c 'import json,sys; b=json.loads(sys.argv[1])["bytes"]; sys.exit(f"rerun copied {b} bytes" if b else 0)' "$rerun"
+check link "$("${dest[@]}" pvcmig-test python3 /agent.py link | result)"
 for i in 0 1; do
 	src=$(docker exec -e SHARD_DEPTH=2 -e WORKERS=2 -e JOB_COMPLETION_INDEX=$i "$srv" python3 /agent.py hash-src | result)
 	dst=$("${dest[@]}" -e JOB_COMPLETION_INDEX=$i pvcmig-test python3 /agent.py hash-dst | result)
@@ -76,11 +78,23 @@ check commit "$("${dest[@]}" pvcmig-test python3 /agent.py commit | result)"
 fp() { docker run --rm -v "$1:/data:ro" -v "$here/scan.py:/scan.py:ro" pvcmig-test python3 /scan.py | sed -n 2p; }
 a=$(fp "$net-src")
 b=$(fp "$net-dst")
-python3 -c 'import json,sys; a,b=(json.loads(x) for x in sys.argv[1:]); sys.exit(0 if a["hash"]==b["hash"] and a["files"]==8 else f"source {a} vs target {b}")' "$a" "$b"
+python3 -c 'import json,sys; a,b=(json.loads(x) for x in sys.argv[1:]); sys.exit(0 if a["hash"]==b["hash"] and a["files"]==9 else f"source {a} vs target {b}")' "$a" "$b"
 root=$(docker run --rm -v "$net-dst:/dst" pvcmig-test sh -c 'stat -c "%u:%g %a" /dst; ls -A /dst | tr "\n" " "')
 [ "$root" = "1007:1007 755
 README data projects shared users " ] || {
 	echo "unexpected target root: $root" >&2
 	exit 1
 }
-echo "ok: target fingerprint equals source, staging gone, root metadata restored"
+links=$(docker run --rm -v "$net-dst:/dst" pvcmig-test sh -c 'stat -c "%i %h" /dst/data/big/blob /dst/users/alice/blob | sort -u')
+[ "$(echo "$links" | wc -l)" -eq 1 ] && [ "${links#* }" = 2 ] || {
+	echo "hard link not kept across shards: $links" >&2
+	exit 1
+}
+check reset "$("${dest[@]}" pvcmig-test python3 /agent.py reset | result)"
+left=$(docker run --rm -v "$net-dst:/dst" pvcmig-test sh -c 'stat -c "%u:%g %a" /dst; ls -A /dst | wc -l')
+[ "$left" = "0:0 755
+0" ] || {
+	echo "reset left: $left" >&2
+	exit 1
+}
+echo "ok: target fingerprint equals source, hard links kept, staging gone, root metadata restored, reset empties it"

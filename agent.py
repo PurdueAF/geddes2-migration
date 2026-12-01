@@ -5,10 +5,12 @@ Roles (argv[1]):
   shards       source: list shard directories at SHARD_DEPTH (JSON)
   skeleton     dest: copy entries down to SHARD_DEPTH into staging (fake-super)
   copy         dest: copy this pod's shards into staging (fake-super)
+  link         dest: one pass over the whole tree, joining hard links the shards split
   hash-src     source: fingerprint this pod's shards from real metadata
   hash-dst     dest: fingerprint this pod's shards from staging + fake-super xattrs
   commit       dest: apply real owners/modes, swap staging into place, clean up
   abort        dest: drop staging and restore the volume root
+  reset        dest: delete everything on the volume, staging included
 
 Staging keeps every entry root-owned with its real owner/mode in the
 user.rsync.%stat xattr (rsync --fake-super), so root without DAC_OVERRIDE
@@ -119,6 +121,8 @@ def record(root: str, rel: str, fake: bool) -> tuple[str, int]:
         kind, key = "f", content_key(path, st.st_size, st.st_mtime_ns)
     else:
         raise RuntimeError(f"unsupported file type {oct(mode)}")
+    if kind == "f" and st.st_nlink > 1:
+        key += f"\0{st.st_nlink}"
     return f"{rel}\0{kind}\0{uid}\0{gid}\0{stat.S_IMODE(mode):o}\0{key}", (
         st.st_size if kind == "f" else 0
     )
@@ -273,6 +277,13 @@ def copy() -> None:
     result({"shards": len(mine), "bytes": total, "seconds": round(time.time() - t, 1)})
 
 
+def link() -> None:
+    """rsync -H links only files one run sees; this run sees them all and joins the rest."""
+    t = time.time()
+    n = rsync([f"rsync://migrate@{SOURCE}/data/", STAGE + "/"])
+    result({"bytes": n, "seconds": round(time.time() - t, 1)})
+
+
 # ---------------------------------------------------------------- dest commit
 
 
@@ -373,6 +384,25 @@ def abort() -> None:
     result({"aborted": True})
 
 
+def reset() -> None:
+    """Empty the target volume: each directory is given to root before it is listed."""
+    stack = [DST]
+    while stack:
+        d = stack.pop()
+        os.lchown(d, 0, 0)
+        os.chmod(d, 0o700)
+        with os.scandir(d) as it:
+            stack.extend(e.path for e in it if e.is_dir(follow_symlinks=False))
+    with os.scandir(DST) as it:
+        for e in it:
+            if e.is_dir(follow_symlinks=False):
+                shutil.rmtree(e.path)
+            else:
+                os.unlink(e.path)
+    os.chmod(DST, 0o755)
+    result({"reset": True})
+
+
 def commit() -> None:
     t = time.time()
     if (pending := load_journal()) is not None:
@@ -452,6 +482,8 @@ def main() -> None:
             skeleton()
         elif role == "copy":
             copy()
+        elif role == "link":
+            link()
         elif role == "hash-src":
             result(fingerprint(SRC, fake=False))
         elif role == "hash-dst":
@@ -460,6 +492,8 @@ def main() -> None:
             commit()
         elif role == "abort":
             abort()
+        elif role == "reset":
+            reset()
         else:
             raise SystemExit(f"unknown role {role}")
     except Exception as e:  # noqa: BLE001
