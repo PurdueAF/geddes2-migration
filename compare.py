@@ -29,6 +29,7 @@ OUT = HERE / "out"
 SIDES = ("source", "target")
 CFG = config.Config(namespace="")
 EXCLUDE_NODES: list[str] = []
+META = False  # --meta: every scan keys files by size and modification time
 TOO_LARGE = 1 << 40  # capacity at or above this is listed, not walked
 DEADLINE_S = 600
 
@@ -195,6 +196,8 @@ def scan(
     subpath: str = "",
 ) -> dict[str, Any]:
     name = f"pvc-compare-{pvc[:36].rstrip('-')}-{secrets.token_hex(3)}"
+    if META:
+        env = {**(env or {}), "META": "1"}
     # Only a single-node volume in use must be read on its node.
     node = (
         info["nodes"][0]
@@ -582,7 +585,7 @@ def compare_paths(args: argparse.Namespace) -> None:
     for side in SIDES:
         if pvc not in inv[side]:
             sys.exit(f"{contexts()[side]}: no PVC {pvc}")
-    env = {"META": "1"} if args.meta else {}
+    env: dict[str, str] = {}
     jobs = [(side, d) for d in dirs for side in SIDES]
     found: dict[tuple[str, str], dict[str, Any]] = {}
 
@@ -676,7 +679,7 @@ def main() -> None:
     ap.add_argument(
         "--meta",
         action="store_true",
-        help="fingerprint size and modification time, not contents: nothing is read",
+        help="key files by size and modification time, not contents: no file is read",
     )
     ap.add_argument("--out", help="the JSON to write; a CSV is written beside it")
     ap.add_argument(
@@ -687,8 +690,9 @@ def main() -> None:
     )
     ap.add_argument("--parallel", type=int, default=16, help="scan pods at a time")
     args = ap.parse_args()
-    global CFG
+    global CFG, META
     CFG = config.load(args.config)
+    META = args.meta
     EXCLUDE_NODES.extend(CFG.exclude_nodes + args.exclude_node)
     if args.paths:
         if len(args.paths) < 2:

@@ -203,10 +203,24 @@ def test_paths_are_fingerprinted_one_by_one_on_both_sides(
         "u/a": "synced",
         "u/b": "differs",
     }
-    assert all(env == {"META": "1"} for _, _, env in seen) and len(seen) == 4
+    assert len(seen) == 4
 
 
 @pytest.mark.parametrize("path", ["/users/a", "users/../etc", ""])
 def test_a_checked_path_stays_inside_the_volume(compare, path):
     with pytest.raises(SystemExit):
         compare.check_dir(path)
+
+
+def test_meta_reaches_every_scan_pod(compare, monkeypatch):
+    compare.CFG = config.Config(namespace="ns")
+    monkeypatch.setattr(compare, "META", True)
+    applied = []
+    monkeypatch.setattr(
+        compare,
+        "kubectl",
+        lambda side, *a, input_=None, check=True: applied.append(input_) or "Succeeded",
+    )
+    compare.scan("source", "vol", {"nodes": [], "accessMode": "ReadWriteMany"})
+    env = json.loads(applied[0])["spec"]["containers"][0]["env"]
+    assert {"name": "META", "value": "1"} in env
