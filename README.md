@@ -187,6 +187,19 @@ from it misses nothing. A directory shows as in sync once a committed
 agree. A directory whose latest run copied without committing shows as staged.
 Results go to `out/directories-NAME.json` and `.csv`.
 
+## Checking chosen directories
+
+```bash
+python3 compare.py --paths NAME users/a users/b --meta   # one fingerprint per directory, both clusters
+```
+
+fingerprints each directory of a PVC by itself, with one read-only pod per
+directory and side, so a large volume can be checked a few directories at a
+time. `--meta` keys each file by its size and modification time instead of its
+contents and reads no file, which costs a metadata walk and nothing more; it
+misses only a change that keeps both. Results go to `out/paths-NAME.json` and
+`.csv`, and `--merge` keeps earlier rows.
+
 ## Testing
 
 ```bash

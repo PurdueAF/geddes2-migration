@@ -145,3 +145,68 @@ def test_the_latest_run_of_a_target_sets_its_state(compare):
     assert compare.ledger_states(aborted) == {}
     recommitted = lines + [run(commit=True, result="ok")]
     assert compare.ledger_states(recommitted) == {("v", ""): "committed"}
+
+
+def test_a_metadata_fingerprint_reads_no_contents(tmp_path, monkeypatch):
+    scan = load_script(REPO / "scan.py", "scan_meta")
+    monkeypatch.setattr(scan, "META", True)
+    f = tmp_path / "f"
+    f.write_text("aaaa")
+    st = f.stat()
+    key = scan.content_key(str(f), st)
+    assert key == f"m:{st.st_size}:{st.st_mtime_ns}"
+    f.chmod(0)  # unreadable, yet keyed: nothing is opened
+    assert scan.content_key(str(f), f.stat()) == key
+
+
+def test_a_scan_pod_mounts_only_the_directory_it_checks(compare):
+    compare.CFG = config.Config(namespace="ns")
+    pod = compare.pod_manifest("n", "vol", None, subpath="users/a")
+    assert pod["spec"]["containers"][0]["volumeMounts"][0]["subPath"] == "users/a"
+    whole = compare.pod_manifest("n", "vol", None)
+    assert "subPath" not in whole["spec"]["containers"][0]["volumeMounts"][0]
+
+
+def test_paths_are_fingerprinted_one_by_one_on_both_sides(
+    compare, monkeypatch, tmp_path
+):
+    import argparse
+
+    compare.CFG = config.Config(namespace="ns")
+    monkeypatch.setattr(compare, "OUT", tmp_path)
+    vol = {"vol": {"nodes": [], "accessMode": "ReadWriteMany", "capacity": 1}}
+    monkeypatch.setattr(compare, "inventory", lambda side: vol)
+    hashes = {
+        ("source", "u/a"): "h1",
+        ("target", "u/a"): "h1",
+        ("source", "u/b"): "h2",
+        ("target", "u/b"): "h3",
+    }
+    seen = []
+
+    def fake_scan(side, pvc, info, owner=None, env=None, subpath=""):
+        seen.append((side, subpath, env))
+        return {
+            "hash": hashes[(side, subpath)],
+            "complete": True,
+            "files": 1,
+            "unreadable": 0,
+        }
+
+    monkeypatch.setattr(compare, "scan", fake_scan)
+    args = argparse.Namespace(
+        paths=["vol", "u/a", "u/b/"], meta=True, parallel=2, out=None, merge=False
+    )
+    compare.compare_paths(args)
+    doc = json.loads((tmp_path / "paths-vol.json").read_text())
+    assert {r["path"]: r["status"] for r in doc["rows"]} == {
+        "u/a": "synced",
+        "u/b": "differs",
+    }
+    assert all(env == {"META": "1"} for _, _, env in seen) and len(seen) == 4
+
+
+@pytest.mark.parametrize("path", ["/users/a", "users/../etc", ""])
+def test_a_checked_path_stays_inside_the_volume(compare, path):
+    with pytest.raises(SystemExit):
+        compare.check_dir(path)

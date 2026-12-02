@@ -29,11 +29,15 @@ DEADLINE_S = float(os.environ.get("DEADLINE_S", "900"))
 THREADS = int(os.environ.get("THREADS", "16"))
 # Only whether the volume holds anything: a full fingerprint when it is empty.
 PROBE = os.environ.get("PROBE") == "1"
+# Metadata only: a file's size and modification time stand in for its contents, and nothing is read.
+META = os.environ.get("META") == "1"
 
 started = time.time()
 
 
 def content_key(path: str, st: os.stat_result) -> str:
+    if META:
+        return f"m:{st.st_size}:{st.st_mtime_ns}"
     h = hashlib.sha256()
     with open(path, "rb", buffering=0) as f:
         if st.st_size <= FULL_BYTES:

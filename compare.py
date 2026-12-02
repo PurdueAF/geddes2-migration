@@ -3,6 +3,7 @@
     compare.py                          # every PVC in the namespace
     compare.py --only NAME ... --merge  # some PVCs, keeping the other rows
     compare.py --directories NAME       # each directory of one CephFS PVC
+    compare.py --paths NAME DIR ...     # fingerprint chosen directories of one PVC
 
 A PVC on both clusters gets one short-lived read-only pod per side, placed on
 the node of the pod already using it, so single-node volumes attach. Writes
@@ -98,6 +99,7 @@ def pod_manifest(
     owner: tuple[int, int] | None = None,
     script: str = "scan.py",
     env: dict[str, str] | None = None,
+    subpath: str = "",
 ) -> dict[str, Any]:
     spec: dict[str, Any] = {
         "restartPolicy": "Never",
@@ -131,7 +133,12 @@ def pod_manifest(
                     "limits": {"cpu": "2", "memory": "1Gi"},
                 },
                 "volumeMounts": [
-                    {"name": "data", "mountPath": "/data", "readOnly": True}
+                    {
+                        "name": "data",
+                        "mountPath": "/data",
+                        "readOnly": True,
+                        **({"subPath": subpath} if subpath else {}),
+                    }
                 ],
             }
         ],
@@ -185,6 +192,7 @@ def scan(
     owner: tuple[int, int] | None = None,
     script: str = "scan.py",
     env: dict[str, str] | None = None,
+    subpath: str = "",
 ) -> dict[str, Any]:
     name = f"pvc-compare-{pvc[:36].rstrip('-')}-{secrets.token_hex(3)}"
     # Only a single-node volume in use must be read on its node.
@@ -198,7 +206,9 @@ def scan(
         "apply",
         "-f",
         "-",
-        input_=json.dumps(pod_manifest(name, pvc, node, probe, owner, script, env)),
+        input_=json.dumps(
+            pod_manifest(name, pvc, node, probe, owner, script, env, subpath)
+        ),
     )
     try:
         end = time.time() + DEADLINE_S + 300
@@ -221,6 +231,10 @@ def scan(
             if waiting.startswith(("ErrImagePull", "ImagePullBackOff")):
                 return {
                     "error": f"cannot pull the image on node {waiting.split()[-1]}; use --exclude-node"
+                }
+            if waiting.startswith("CreateContainerConfigError"):
+                return {
+                    "error": f"cannot mount {subpath or 'the volume'}: is it there?"
                 }
             time.sleep(5)
         logs = kubectl(side, "logs", name, check=False)
@@ -556,6 +570,80 @@ def summarize(statuses: Any) -> None:
     )
 
 
+PATH_COLUMNS = ["path", "status", "status_text", "scanned_at"] + [
+    f"{side}_{k}" for side in SIDES for k in ("files", "bytes", "unreadable", "hash")
+]
+
+
+def compare_paths(args: argparse.Namespace) -> None:
+    """Fingerprint chosen directories of one PVC on both clusters, each by itself."""
+    pvc, dirs = args.paths[0], [check_dir(d) for d in args.paths[1:]]
+    inv = {side: inventory(side) for side in SIDES}
+    for side in SIDES:
+        if pvc not in inv[side]:
+            sys.exit(f"{contexts()[side]}: no PVC {pvc}")
+    env = {"META": "1"} if args.meta else {}
+    jobs = [(side, d) for d in dirs for side in SIDES]
+    found: dict[tuple[str, str], dict[str, Any]] = {}
+
+    def one(side: str, d: str, owner: tuple[int, int] | None = None) -> None:
+        try:
+            found[(side, d)] = scan(
+                side, pvc, inv[side][pvc], owner=owner, env=env, subpath=d
+            )
+        except Exception as e:  # noqa: BLE001
+            found[(side, d)] = {"error": str(e)[-200:]}
+
+    with cf.ThreadPoolExecutor(args.parallel) as pool:
+        list(pool.map(lambda j: one(*j), jobs))
+        # Root on Geddes2 has no DAC_READ_SEARCH: read private entries as their owner.
+        again = [
+            (d, tuple(owner))
+            for d in dirs
+            if (found[("target", d)] or {}).get("unreadable")
+            and (owner := rescan_owner(found[("target", d)]))
+        ]
+        list(pool.map(lambda j: one("target", j[0], j[1]), again))
+
+    now = dt.datetime.now(dt.UTC).isoformat(timespec="seconds")
+    out_path = pathlib.Path(args.out or OUT / f"paths-{pvc}.json")
+    rows: dict[str, dict[str, Any]] = {}
+    if args.merge and out_path.exists():
+        rows = {r["path"]: r for r in json.loads(out_path.read_text())["rows"]}
+    for d in dirs:
+        a, b = found[("source", d)], found[("target", d)]
+        st, text = status({"source": {"scan": a}, "target": {"scan": b}})
+        row: dict[str, Any] = {
+            "path": d,
+            "status": st,
+            "status_text": text,
+            "scanned_at": now,
+        }
+        for side, s in (("source", a), ("target", b)):
+            row[f"{side}_files"] = s.get("files")
+            row[f"{side}_bytes"] = s.get("bytes")
+            row[f"{side}_unreadable"] = s.get("unreadable")
+            row[f"{side}_hash"] = s.get("hash") if s.get("complete") else None
+        rows[d] = row
+    doc = {
+        "generatedAt": now,
+        "pvc": pvc,
+        "meta": args.meta,
+        "contexts": contexts(),
+        "rows": [rows[k] for k in sorted(rows)],
+    }
+    write(out_path, doc, doc["rows"], PATH_COLUMNS)
+    summarize(rows[d]["status"] for d in dirs)
+
+
+def check_dir(path: str) -> str:
+    """A directory below the volume root, normalized; refuses absolute paths and '..'."""
+    parts = [p for p in path.split("/") if p not in ("", ".")]
+    if path.startswith("/") or ".." in parts or not parts:
+        raise SystemExit(f"directories must be relative to the volume root: {path}")
+    return "/".join(parts)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -579,6 +667,17 @@ def main() -> None:
         default=1,
         help="with --directories: list directories at this depth",
     )
+    ap.add_argument(
+        "--paths",
+        nargs="+",
+        metavar=("NAME", "DIR"),
+        help="fingerprint these directories of one PVC on both clusters instead",
+    )
+    ap.add_argument(
+        "--meta",
+        action="store_true",
+        help="fingerprint size and modification time, not contents: nothing is read",
+    )
     ap.add_argument("--out", help="the JSON to write; a CSV is written beside it")
     ap.add_argument(
         "--exclude-node",
@@ -591,7 +690,11 @@ def main() -> None:
     global CFG
     CFG = config.load(args.config)
     EXCLUDE_NODES.extend(CFG.exclude_nodes + args.exclude_node)
-    if args.directories:
+    if args.paths:
+        if len(args.paths) < 2:
+            ap.error("--paths takes a PVC and at least one directory")
+        compare_paths(args)
+    elif args.directories:
         compare_directories(args)
     else:
         compare_volumes(args)
