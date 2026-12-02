@@ -397,3 +397,14 @@ def test_rsync_accepts_files_that_vanished_mid_copy(agent, monkeypatch, code, ok
     else:
         with pytest.raises(RuntimeError):
             agent.rsync([])
+
+
+def test_a_target_pvc_leaves_out_the_source_clusters_flux_labels(migrate):
+    flux = {
+        **HOME_PVC,
+        "metadata": {
+            **HOME_PVC["metadata"],
+            "labels": {"app": "x", "kustomize.toolkit.fluxcd.io/name": "root"},
+        },
+    }
+    assert migrate.target_pvc(flux)["metadata"]["labels"] == {"app": "x"}

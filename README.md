@@ -85,7 +85,7 @@ copied, and how it ended.
 
 `--create-target` creates a missing Geddes2 PVC from the source's labels,
 annotations, storage class, size and access modes, leaving out what Geddes set
-when it bound the volume. `[storage_classes]` in the config maps a Geddes class
+when it bound the volume and the labels by which Flux or Helm on Geddes owns it. `[storage_classes]` in the config maps a Geddes class
 to another on Geddes2, and the first `[[targets]]` rule whose `match` pattern
 names the PVC sets its size, class or access modes.
 

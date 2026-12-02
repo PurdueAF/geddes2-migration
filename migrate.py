@@ -114,6 +114,8 @@ def pvc_info(ctx: str, name: str) -> dict[str, Any] | None:
 
 # Set by the cluster that bound or provisioned the source volume, not by its owner.
 CLUSTER_ANNOTATIONS = ("pv.kubernetes.io/", "volume.", "kubectl.kubernetes.io/")
+# Set by the source cluster's Flux; on the target they would claim an owner that does not manage it.
+OWNER_LABELS = ("kustomize.toolkit.fluxcd.io/", "helm.toolkit.fluxcd.io/")
 
 
 def target_pvc(source: dict[str, Any]) -> dict[str, Any]:
@@ -137,7 +139,11 @@ def target_pvc(source: dict[str, Any]) -> dict[str, Any]:
         "metadata": {
             "name": meta["name"],
             "namespace": CFG.namespace,
-            "labels": dict(meta.get("labels") or {}),
+            "labels": {
+                k: v
+                for k, v in (meta.get("labels") or {}).items()
+                if not k.startswith(OWNER_LABELS)
+            },
             "annotations": {
                 k: v
                 for k, v in (meta.get("annotations") or {}).items()
