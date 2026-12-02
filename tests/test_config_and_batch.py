@@ -64,6 +64,75 @@ def test_a_batch_passes_the_other_options_through(migrate):
     ]
 
 
+def fake_clusters(migrate, monkeypatch, replies):
+    """kubectl answering from `replies[ctx]`, one reply per call: an exception or stdout."""
+    migrate.CFG = config.Config(namespace="ns")
+    monkeypatch.setattr(migrate, "CLEANUP_WAITS", (0, 0, 0))
+    monkeypatch.setattr(migrate.time, "sleep", lambda s: None)
+
+    def kubectl(ctx, *args, input_=None, check=True):
+        r = replies[ctx].pop(0)
+        if isinstance(r, Exception):
+            raise r
+        return r
+
+    monkeypatch.setattr(migrate, "kubectl", kubectl)
+
+
+def test_cleanup_retries_a_cluster_it_cannot_reach(migrate, monkeypatch, capsys):
+    down = RuntimeError("geddes: Unable to connect to the server")
+    fake_clusters(migrate, monkeypatch, {"geddes": [down, "", ""], "geddes2": ["", ""]})
+    assert migrate.cleanup("r1")
+    assert "removed run r1" in capsys.readouterr().out
+
+
+def test_cleanup_that_cannot_confirm_says_what_is_left(migrate, monkeypatch, capsys):
+    down = RuntimeError("geddes2: Unable to connect to the server")
+    fake_clusters(
+        migrate,
+        monkeypatch,
+        {"geddes": ["", ""], "geddes2": [down, down, down]},
+    )
+    assert not migrate.cleanup("r1")
+    out = capsys.readouterr().out
+    assert "removed run" not in out
+    assert "LEFT BEHIND on geddes2" in out
+    assert "kubectl --context geddes2 -n ns delete" in out
+
+
+def test_objects_still_listed_after_deletion_are_left_behind(
+    migrate, monkeypatch, capsys
+):
+    job = "job.batch/pvcmig-r1-link\n"
+    fake_clusters(
+        migrate,
+        monkeypatch,
+        {"geddes": ["", ""], "geddes2": ["", job, "", job, "", job]},
+    )
+    assert not migrate.cleanup("r1")
+    assert "pvcmig-r1-link" in capsys.readouterr().out
+
+
+def test_a_batch_does_not_rerun_a_run_that_left_objects_behind(
+    migrate, monkeypatch, tmp_path
+):
+    monkeypatch.setattr(migrate, "OUT", tmp_path)
+    (tmp_path / "list").write_text("v1\nv2\n")
+    runs = []
+
+    def fake_run(argv, stdout, stderr):
+        runs.append(argv[3])
+        stdout.write(
+            "LEFT BEHIND on geddes2: ...\n" if argv[3] == "v1" else "FAILED: x\n"
+        )
+        return type("P", (), {"returncode": 1})()
+
+    monkeypatch.setattr(migrate.subprocess, "run", fake_run)
+    with pytest.raises(SystemExit):
+        migrate.batch(str(tmp_path / "list"), 1, [])
+    assert sorted(runs) == ["v1", "v2", "v2"]
+
+
 def d(path, rbytes, rentries=1, uid=1, mode="0o755", rctime=0.0):
     return {
         "path": path,

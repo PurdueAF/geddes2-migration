@@ -7,7 +7,9 @@ of a large volume, already match.
 
 It runs from a checkout on any machine with `kubectl` access to both clusters.
 Everything it creates in the namespace is short-lived, labelled
-`app=pvc-migrate` or `app=pvc-compare-scan`, and deleted when the run ends.
+`app=pvc-migrate` or `app=pvc-compare-scan`, and deleted when the run ends;
+a run that cannot confirm the deletion exits non-zero with `LEFT BEHIND` in
+its log and the command that removes the rest.
 
 | File | What it is |
 | --- | --- |

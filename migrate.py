@@ -17,7 +17,9 @@ Every pass copies only what changed. Verification compares per-shard
 fingerprints (contents, owners, modes) computed on both clusters. Commit
 applies the real owners and modes and swaps the staging tree into place
 under a journal that rolls back on failure. Every object a run creates is
-deleted when it ends, however it ends; staging stays for the next run.
+deleted when it ends, however it ends; staging stays for the next run. A run
+that cannot confirm the deletion says LEFT BEHIND, prints the command that
+removes the rest, and exits non-zero; a batch does not retry it.
 """
 
 import argparse
@@ -385,19 +387,47 @@ def diagnose(run: str) -> None:
                     log(f"    log {line[:300]}")
 
 
-def cleanup(run: str) -> None:
+RUN_KINDS = "deployment,service,job,configmap,secret"
+CLEANUP_WAITS = (0, 10, 30, 60)
+LEFT_BEHIND = "LEFT BEHIND"
+
+
+def cleanup(run: str) -> bool:
+    """Delete the run's objects on both clusters and confirm none are left."""
+    sel = f"pvc-migrate/run={run}"
+    left: dict[str, str] = {}
     for ctx in (CFG.source_context, CFG.target_context):
-        kubectl(
-            ctx,
-            "delete",
-            "deployment,service,job,configmap,secret",
-            "-l",
-            f"pvc-migrate/run={run}",
-            "--wait=false",
-            "--ignore-not-found",
-            check=False,
+        for wait in CLEANUP_WAITS:
+            time.sleep(wait)
+            try:
+                kubectl(
+                    ctx,
+                    "delete",
+                    RUN_KINDS,
+                    "-l",
+                    sel,
+                    "--wait=false",
+                    "--ignore-not-found",
+                )
+                rest = kubectl(ctx, "get", RUN_KINDS, "-l", sel, "-o", "name").split()
+            except RuntimeError as e:
+                left[ctx] = str(e)
+                continue
+            if not rest:
+                left.pop(ctx, None)
+                break
+            left[ctx] = ", ".join(rest)
+    if not left:
+        log(f"removed run {run}'s objects from both clusters")
+        return True
+    for ctx, why in left.items():
+        log(
+            f"{LEFT_BEHIND} on {ctx}: run {run}'s objects may still be running ({why[:300]})"
         )
-    log(f"removed run {run}'s objects from both clusters")
+        log(
+            f"  remove them before rerunning: kubectl --context {ctx} -n {CFG.namespace} delete {RUN_KINDS} -l {sel}"
+        )
+    return False
 
 
 # ------------------------------------------------------------------ batch
@@ -448,11 +478,13 @@ def batch(path: str, parallel: int, passthrough: list[str]) -> None:
             p = subprocess.run(argv, stdout=f, stderr=subprocess.STDOUT)
         text = log_path.read_text()
         failed = [ln for ln in text.splitlines() if "FAILED" in ln or "refusing" in ln]
+        failed += [ln for ln in text.splitlines() if LEFT_BEHIND in ln]
         return {
             "pvc": pvc,
             "subpath": sub,
             "attempt": attempt,
             "ok": p.returncode == 0,
+            "left_behind": LEFT_BEHIND in text,
             "error": failed[0][:300] if failed else None,
             "log": str(log_path),
             "at": dt.datetime.now(dt.UTC).isoformat(timespec="seconds"),
@@ -466,19 +498,24 @@ def batch(path: str, parallel: int, passthrough: list[str]) -> None:
                 r = f.result()
                 with results.open("a") as fh:
                     fh.write(json.dumps(r) + "\n")
-                if not r["ok"]:
+                if r["left_behind"]:
+                    stuck.append(futs[f])  # a rerun would race the leftover pods
+                elif not r["ok"]:
                     failed.append(futs[f])
                 log(f"attempt {attempt}: {n}/{len(todo)} done, {len(failed)} failed")
         return failed
 
+    stuck: list[tuple[str, str]] = []
     left = run(items, 1)
     if left:
         left = run(left, 2)
+    left += stuck
     log(
         f"batch: {len(items) - len(left)} of {len(items)} succeeded; results in {results}"
     )
     for pvc, sub in left:
-        log(f"  failed twice: {pvc} {sub}")
+        why = "objects left behind" if (pvc, sub) in stuck else "failed twice"
+        log(f"  {why}: {pvc} {sub}")
     if left:
         raise SystemExit(1)
 
@@ -1000,11 +1037,15 @@ def main() -> None:
             log(f"  (diagnosis failed: {d})")
         raise SystemExit(1) from None
     finally:
-        cleanup(run)
+        cleaned = cleanup(run)
+        if not cleaned:
+            ledger["cleanup"] = "failed"
         ledger["finished"] = dt.datetime.now(dt.UTC).isoformat(timespec="seconds")
         LEDGER.parent.mkdir(exist_ok=True)
         with LEDGER.open("a") as f:
             f.write(json.dumps(ledger) + "\n")
+        if not cleaned:
+            raise SystemExit(1)
 
 
 if __name__ == "__main__":
